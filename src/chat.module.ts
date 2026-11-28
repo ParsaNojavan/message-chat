@@ -71,6 +71,16 @@ import { WallpaperService } from './wallpaper/wallpaper.service';
         }
       }
     ]),
+    ClientsModule.register([
+      {
+        name: 'media-client',
+        transport: Transport.REDIS,
+        options: {
+          host: process.env.REDIS_HOST ?? 'localhost',
+          port: parseInt(process.env.REDIS_PORT ?? '6379')
+        }
+      }
+    ]),
 
     MongooseModule.forRoot(process.env.MONGO_STRING?.toString() ?? '', { dbName: 'message_chatdb' }),
     MongooseModule.forFeature([

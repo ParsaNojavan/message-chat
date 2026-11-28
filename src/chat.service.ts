@@ -30,6 +30,7 @@ export class ChatService {
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
     @Inject('notification-client') private notificationClient: ClientProxy,
     @Inject('user-client') private userClient: ClientProxy,
+    @Inject('media-client') private mediaClient: ClientProxy,
     private readonly configService: ConfigService) {
     this.maxPinnedRooms = Number(this.configService.get<number>('MAX_PINNED_ROOMS', 5));
   }
@@ -1571,5 +1572,142 @@ export class ChatService {
     return result;
   }
 
+  async getRoomMediaList(
+    data: {
+      roomId: string;
+      type?: string;
+      page?: number;
+      limit?: number;
+    },
+    context: Context,
+  ): Promise<DataResultDto<any>> {
+    const { roomId, type, page = 1, limit = 20 } = data;
+    const skip = (page - 1) * limit;
+
+    const normalizedRoomId = NormalizeObjectId.getObjectIdOrString(roomId);
+    const normalizedUserId = NormalizeObjectId.getObjectIdOrString(context.sub);
+
+    const memberShip = await this.memberModel
+      .findOne({ roomId: normalizedRoomId, userId: normalizedUserId })
+      .lean()
+      .exec();
+
+    if (!memberShip) {
+      throw new ForbiddenException('access denied');
+    }
+
+    const hiddenMessages = await this.hiddenMessageModel
+      .find({ userId: normalizedUserId, roomId: normalizedRoomId })
+      .select('messageId')
+      .lean()
+      .exec();
+    const hiddenMessageIds = hiddenMessages.map((h) => h.messageId);
+
+    const initialMatch: Record<string, any> = {
+      roomId: new Types.ObjectId(roomId),
+      deletedAt: null,
+      'media.0': { $exists: true },
+    };
+
+    if (hiddenMessageIds.length > 0) {
+      initialMatch._id = { $nin: hiddenMessageIds };
+    }
+
+    if (memberShip?.clearedAt) {
+      initialMatch.createdAt = { $gt: memberShip.clearedAt };
+    }
+
+    if (type) {
+      initialMatch['media.type'] = type;
+    }
+
+    const pipeline: any[] = [
+      { $match: initialMatch },
+      { $unwind: '$media' },
+    ];
+
+    if (type) {
+      pipeline.push({
+        $match: { 'media.type': type },
+      });
+    }
+
+    pipeline.push(
+      { $sort: { createdAt: -1 } },
+      {
+        $facet: {
+          items: [
+            { $skip: skip },
+            { $limit: limit },
+            {
+              $project: {
+                _id: 0,
+                messageId: '$_id',
+                roomId: '$roomId',
+                senderId: '$senderId',
+                createdAt: '$createdAt',
+                mediaId: '$media.mediaId',
+                url: '$media.url',
+                thumbnailUrl: '$media.thumbnailUrl',
+                type: '$media.type',
+              },
+            },
+          ],
+          totalCount: [{ $count: 'count' }],
+        },
+      },
+    );
+
+    const [result] = await this.messageModel.aggregate(pipeline).exec();
+    const items = result?.items || [];
+    const total = result?.totalCount?.[0]?.count || 0;
+
+    let enrichedItems = items;
+
+    if (items.length > 0) {
+      const mediaIds = items.map((item: any) => item.mediaId.toString());
+
+      try {
+        
+        const mediaResponse = await firstValueFrom(
+          this.mediaClient.send<DataResultDto<any[]>>('media.fetch', { mediaIds }),
+        );
+
+        if (mediaResponse?.success && Array.isArray(mediaResponse.data)) {
+          const mediaMap = new Map(
+            mediaResponse.data.map((m) => [m._id.toString(), m]),
+          );
+
+          enrichedItems = items.map((item: any) => {
+            const detail = mediaMap.get(item.mediaId.toString());
+            return {
+              ...item,
+              originalName: detail?.originalName ?? null,
+              fileName: detail?.fileName ?? null,
+              mimeType: detail?.mimeType ?? null,
+              size: detail?.size ?? null,
+            };
+          });
+        }
+      } catch (err) {
+        console.error('Failed to fetch media details:', err);
+      }
+    }
+
+    return {
+      success: true,
+      statusCode: HttpStatus.OK,
+      message: 'room.media.fetch.success',
+      data: {
+        items: enrichedItems,
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+      },
+    };
+  }
 
 }
