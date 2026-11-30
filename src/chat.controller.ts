@@ -161,4 +161,26 @@ export class ChatController {
     return await this.chatService.unarchiveRoom(payload.roomId, context)
   }
 
+  @MessagePattern('room.media.list')
+  async getRoomMediaList(
+    @Payload()
+    data: {
+      roomId: string;
+      type?: string;
+      page?: number;
+      limit?: number;
+    },
+    @RPCContext() context
+  ) {
+    return await this.chatService.getRoomMediaList(
+      {
+        roomId: data.roomId,
+        type: data.type,
+        page: data.page ? Number(data.page) : 1,
+        limit: data.limit ? Number(data.limit) : 20,
+      },
+      context,
+    );
+  }
+
 }
